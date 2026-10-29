@@ -2,6 +2,11 @@
 
 ### 修复
 
+- **`shared_path` 抢占导致 silk 永远轮不到**：`audio_transport=shared_path` 的分支排在 silk 判断之前并直接 `return`，两者同时开启时 silk 一次都不会执行，NapCat 照样要跑 `ntsilk_s16le` 转换。现在 silk 优先（它走 base64 直传，本来就不需要共享目录），shared_path 退到 silk 之后作为回退。
+- **silk 直发补上体积上限**：直发路径自己构造 base64，绕过了 `base64_max_mb`。现在超过上限按失败处理并回退，避免把超大 payload 塞进 OneBot。
+- **OneBot 返回值不再默认成功**：`aiocqhttp` 的 `api_impl` 对 `status=failed` 会抛 `ActionFailed`，但不同 OneBot 实现可能只回 dict。现在对返回的 dict 检查 `status`/`retcode`，`failed` 或非 0 `retcode` 一律当失败，避免误报"已送达"。
+- **`_can_send_silk` 去掉未参与判断的 `event` 参数**：它只看 umo 与平台管理器，留个 `event` 形参会让人以为还检查了 bot。
+
 - **silk 直发一次都没执行过（`platform_meta.id` 被当成平台类型）**：0.15.5 的 `_can_send_silk` 取 umo 首段和字符串 `"aiocqhttp"` 比较，但 umo 首段是 `platform_meta.id`，也就是配置里的**实例 ID**；平台**类型**在 `platform_meta.name` 里。本机实例 ID 是 `default`，所以条件恒为假，silk 分支被整段跳过，且没有任何日志。
   容器内用 AstrBot 真实类复现：
   ```

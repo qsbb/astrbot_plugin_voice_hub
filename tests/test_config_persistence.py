@@ -1191,6 +1191,32 @@ class ConfigPersistenceTests(unittest.TestCase):
 
             self.assertEqual(parts, ["第一喵：第一段。", "第二喵：第二段。"])
 
+    def test_tool_schema_declares_segment_fields(self):
+        tool = types.SimpleNamespace(parameters={"properties": {"segments": {"items": {}}}})
+        manager = types.SimpleNamespace(get_func=lambda name: tool)
+        plugin = self.module.MimoTTSClonePlugin.__new__(self.module.MimoTTSClonePlugin)
+        plugin.context = types.SimpleNamespace(get_llm_tool_manager=lambda: manager)
+
+        plugin._complete_tts_tool_schema()
+
+        items = tool.parameters["properties"]["segments"]["items"]
+        self.assertEqual(items["required"], ["text"])
+        self.assertEqual(set(items["properties"]), {"text", "emotion", "voice", "style"})
+        self.assertTrue(all(value == {"type": "string"} for value in items["properties"].values()))
+
+    def test_filter_tool_set_does_not_mutate_shared_manager(self):
+        plugin = self.module.MimoTTSClonePlugin.__new__(self.module.MimoTTSClonePlugin)
+        voice = types.SimpleNamespace(name="voice_hub_speak")
+        legacy = types.SimpleNamespace(name="mimo_tts_speak")
+        search = types.SimpleNamespace(name="web_search")
+        shared = types.SimpleNamespace(tools=[voice, legacy, search])
+        request = types.SimpleNamespace(func_tool=shared)
+
+        self.assertEqual(plugin._filter_tts_llm_tool(request, remove_unified=True), 2)
+        self.assertEqual(request.func_tool.tools, [search])
+        self.assertEqual(shared.tools, [voice, legacy, search])
+        self.assertIsNot(request.func_tool, shared)
+
     def test_probability_mode_filters_only_voice_hub_tool(self):
         with tempfile.TemporaryDirectory() as tmp:
             _StarTools.data_dir = tmp

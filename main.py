@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import functools
 import json
 import pathlib
@@ -86,7 +87,7 @@ from .series_diagnostics import (
     logger,
 )
 
-__version__ = "0.15.6"
+__version__ = "0.15.7"
 
 
 @register(
@@ -201,7 +202,25 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
         )
 
     async def initialize(self) -> None:
+        self._complete_tts_tool_schema()
         self._ensure_api_server()
+
+    def _complete_tts_tool_schema(self) -> None:
+        get_manager = getattr(self.context, "get_llm_tool_manager", None)
+        if not callable(get_manager):
+            return
+        tool = get_manager().get_func(self.TTS_TOOL_NAME)
+        if tool is None:
+            return
+        # The decorator can declare an array of objects but cannot describe their fields.
+        tool.parameters["properties"]["segments"]["items"] = {
+            "type": "object",
+            "properties": {
+                name: {"type": "string"}
+                for name in ("text", "emotion", "voice", "style")
+            },
+            "required": ["text"],
+        }
 
     def plugin_health(self) -> dict[str, object]:
         api_enabled = bool(getattr(self.plugin_config, "api_server_enabled", False))
@@ -1448,18 +1467,25 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
     def _filter_tts_llm_tool(
         self, request: Any, *, remove_unified: bool = False
     ) -> int:
-        tools = getattr(request, "tools", None)
+        tool_set = getattr(request, "func_tool", None)
+        tools = (
+            tool_set.tools if tool_set is not None else getattr(request, "tools", None)
+        )
         if not tools:
             return 0
-        original = list(tools)
-        stale_name = "mimo_tts_speak"
-        request.tools = [
-            tool
-            for tool in original
-            if self._llm_tool_name(tool) != stale_name
-            and (not remove_unified or self._llm_tool_name(tool) != self.TTS_TOOL_NAME)
+        removed_names = {"mimo_tts_speak"}
+        if remove_unified:
+            removed_names.add(self.TTS_TOOL_NAME)
+        remaining = [
+            tool for tool in tools if self._llm_tool_name(tool) not in removed_names
         ]
-        return len(original) - len(request.tools)
+        removed_count = len(tools) - len(remaining)
+        if removed_count and tool_set is not None:
+            request.func_tool = copy.copy(tool_set)
+            request.func_tool.tools = remaining
+        elif removed_count:
+            request.tools = remaining
+        return removed_count
 
     if hasattr(filter, "on_llm_request"):
 
@@ -1525,7 +1551,7 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
             Args:
                 text(string): Complete text to read when `segments` is omitted. Keep internal
                     newlines and blank lines unchanged.
-                segments(array): Optional ordered objects with `text` and optional `emotion`,
+                segments(array[object]): Optional ordered objects with `text` and optional `emotion`,
                     `voice`, and `style` overrides.
                 emotion(string): Default emotion, one of happy, sad, angry, neutral. When the
                     FishAudio backend is active you may instead write Fish control words inline

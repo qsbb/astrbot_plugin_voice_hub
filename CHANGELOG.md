@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+## 0.15.7 - 2026-12-04
+
+### 修复
+
+- 补全语音工具分段参数的对象结构，确保模型可以传入文本、情绪、音色和风格。
+- 兼容 AstrBot 的 func_tool 请求结构，在过滤语音工具时避免修改共享工具集。
+
 ### 修复
 
 - **`shared_path` 抢占导致 silk 永远轮不到**：`audio_transport=shared_path` 的分支排在 silk 判断之前并直接 `return`，两者同时开启时 silk 一次都不会执行，NapCat 照样要跑 `ntsilk_s16le` 转换。现在 silk 优先（它走 base64 直传，本来就不需要共享目录），shared_path 退到 silk 之后作为回退。

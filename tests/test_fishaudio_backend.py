@@ -436,3 +436,44 @@ class FishAudioPreviewVoiceNoneTests(unittest.TestCase):
                 handle.setframerate(16000)
                 handle.writeframes(b"\x00\x00" * 100)
             self.assertTrue(path.read_bytes()[:4] == b"RIFF")
+
+class FishAudioExplicitSelectionTests(unittest.TestCase):
+    _make_plugin = FishAudioBackendTests._make_plugin
+    def test_service_uses_explicit_remote_reference_id_not_config_default(self):
+        import asyncio
+        with tempfile.TemporaryDirectory() as tmp:
+            _, plugin = self._make_plugin(
+                {"tts_backend": "fishaudio", "fishaudio_api_key": "fake",
+                 "fishaudio_reference_id": "a" * 32}, Path(tmp)
+            )
+            client = _RecordingFishClient(output_dir=Path(tmp), reference_id="a" * 32)
+            plugin._fishaudio_client = lambda: client
+            asyncio.run(plugin.synthesize_text("测试。", voice_name="b" * 32, split=False))
+            self.assertEqual(client.calls[0]["reference_id"], "b" * 32)
+
+    def test_preview_selected_remote_id_matches_actual_synthesis(self):
+        import asyncio
+        with tempfile.TemporaryDirectory() as tmp:
+            _, plugin = self._make_plugin(
+                {"tts_backend": "fishaudio", "fishaudio_api_key": "fake",
+                 "fishaudio_reference_id": "a" * 32}, Path(tmp)
+            )
+            client = _RecordingFishClient(output_dir=Path(tmp), reference_id="a" * 32)
+            plugin._fishaudio_client = lambda: client
+            result = asyncio.run(plugin._synthesize_preview_audio(
+                text="测试。", voice_selector="b" * 32))
+            self.assertEqual(client.calls[0]["reference_id"], "b" * 32)
+            self.assertIsNone(result["voice"])
+
+    def test_valid_explicit_id_works_with_invalid_unused_default(self):
+        import asyncio
+        with tempfile.TemporaryDirectory() as tmp:
+            _, plugin = self._make_plugin(
+                {"tts_backend": "fishaudio", "fishaudio_api_key": "fake",
+                 "fishaudio_reference_id": "bad"}, Path(tmp)
+            )
+            client = _RecordingFishClient(output_dir=Path(tmp), reference_id="bad")
+            plugin._fishaudio_client = lambda: client
+            self.assertIn("格式无效", plugin._fishaudio_readiness())
+            asyncio.run(plugin.synthesize_text("测试。", voice_name="b" * 32, split=False))
+            self.assertEqual(client.calls[0]["reference_id"], "b" * 32)

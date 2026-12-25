@@ -8,7 +8,7 @@ from astrbot_plugin_voice_hub.core.synthesis_context import (
 
 
 class SynthesisContextTests(unittest.TestCase):
-    def test_cache_key_uses_stable_short_text_prefix(self):
+    def test_cache_key_preserves_full_text_identity(self):
         key = build_style_director_cache_key(
             voice_id="voice-a",
             emotion="happy",
@@ -16,7 +16,8 @@ class SynthesisContextTests(unittest.TestCase):
             optimize_text=True,
         )
 
-        self.assertEqual(key, ("voice-a", "happy", "x" * 128, True))
+        self.assertEqual(len(key), 64)
+        self.assertNotEqual(key, build_style_director_cache_key(voice_id="voice-a", emotion="happy", text="x"*199+"y", optimize_text=True))
 
     def test_merge_directed_context_supports_direct_and_hybrid_modes(self):
         self.assertEqual(

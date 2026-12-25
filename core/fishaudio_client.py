@@ -104,8 +104,14 @@ class FishAudioClient:
 
     @staticmethod
     def _is_official_api(api_base: str) -> bool:
-        lowered = str(api_base or "").lower()
-        return "api.fish.audio" in lowered or "api.fish-audio.cn" in lowered
+        from urllib.parse import urlsplit
+        try:
+            parsed = urlsplit(str(api_base or ""))
+            return parsed.scheme == "https" and parsed.hostname in {
+                "api.fish.audio", "api.fish-audio.cn",
+            } and not parsed.username and not parsed.password
+        except ValueError:
+            return False
 
     async def _resolve_reference_id(self, headers: dict[str, str]) -> str:
         """reference_id 优先；为空且配置了角色名时按官方 /model 接口查询。"""
@@ -199,7 +205,9 @@ class FishAudioClient:
             raise FishAudioError(f"缺少 FishAudio 依赖：{type(exc).__name__}") from exc
 
         headers = self._headers()
-        reference_id = await self._resolve_reference_id(headers)
+        # Inline reference audio is exclusive with a provider reference ID.
+        # Do not query the default character/model at all when it is supplied.
+        reference_id = "" if reference_audio and reference_audio[0] else await self._resolve_reference_id(headers)
         payload = self._request_payload(spoken, reference_id=reference_id, output_format=self.output_format)
         if reference_audio is not None:
             audio_bytes, transcript = reference_audio

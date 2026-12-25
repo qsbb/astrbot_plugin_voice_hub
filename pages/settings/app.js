@@ -16,6 +16,7 @@ const notify = (message, type = "ok") => {
 };
 
 const $ = id => document.getElementById(id);
+const FISHAUDIO_DEFAULT_OPTION = '__fishaudio_default__';
 const BRIDGE_UNAVAILABLE_MESSAGE = '请在 AstrBot 插件管理页中打开本页面。普通浏览器预览只能查看 UI，不能上传、保存或试听。';
 let bridge = null;
 
@@ -354,9 +355,7 @@ function renderReadiness() {
   const hasPreviewText = Boolean($('preview-text').value.trim());
   const hasPreviewVoice = Boolean($('preview-voice').value);
   const previewReady = backend === 'fishaudio'
-    ? Boolean(hasPreviewText && hasPreviewVoice &&
-        ((state.config.fishaudio_reference_id || '').trim() ||
-         (state.config.fishaudio_character || '').trim() || enabledVoices))
+    ? Boolean(readiness.fishaudio_api_key && hasPreviewText && hasPreviewVoice)
     : Boolean(enabledVoices && hasPreviewText && hasPreviewVoice);
   const items = backend === 'astrbot' ? [
     {
@@ -376,6 +375,23 @@ function renderReadiness() {
       title: '交付策略',
       ok: true,
       detail: state.config.segment_enabled === false ? '保留显式段落；不执行长度兜底。' : '显式段落优先，超长单段按句界兜底。',
+    },
+  ] : backend === 'fishaudio' ? [
+    {
+      title: 'FishAudio 访问密钥',
+      ok: readiness.fishaudio_api_key,
+      detail: readiness.fishaudio_api_key ? '已保存，可请求 FishAudio。' : '未保存，试听与自动语音会失败。',
+    },
+    {
+      title: '音色来源',
+      ok: hasPreviewVoice,
+      detail: '可选择参考模型、配置角色、本地参考音频或当前默认音色。',
+    },
+    {
+      title: '试听',
+      ok: previewReady,
+      warn: !previewReady,
+      detail: previewReady ? '已就绪，可以生成预览音频。' : previewDisabledReason(),
     },
   ] : [
     {
@@ -430,12 +446,7 @@ function updateAccessCounts() {
 function previewDisabledReason() {
   const backend = currentTtsBackend();
   if (backend === 'fishaudio') {
-    // fishaudio：参考模型 ID / 角色名 / 上传参考音频三者任一即可试听
-    const hasConfigured = (state.config.fishaudio_reference_id || '').trim() ||
-      (state.config.fishaudio_character || '').trim();
-    if (!hasConfigured && !state.voices.some(voice => voice.enabled !== false)) {
-      return '需要先在 FishAudio 设置里填写参考模型 ID 或角色名。';
-    }
+    if (!state.readiness?.fishaudio_api_key) return '请先保存 FishAudio API Key。';
     if (!$('preview-voice').value) return '请选择一个试听音色。';
     if (!$('preview-text').value.trim()) return '请输入试听文本。';
     return '准备中，请稍候。';
@@ -464,7 +475,9 @@ function updateActionAvailability() {
   }
 
   const canPreview = Boolean(
-    state.voices.some(voice => voice.enabled !== false) &&
+    (currentTtsBackend() === 'fishaudio'
+      ? state.readiness?.fishaudio_api_key
+      : state.voices.some(voice => voice.enabled !== false)) &&
     $('preview-text').value.trim() &&
     $('preview-voice').value
   );
@@ -779,14 +792,14 @@ function renderVoices() {
     }
     if (!select.options.length) {
       const option = document.createElement('option');
-      option.value = '';
-      option.textContent = '未配置参考音色（请在 FishAudio 设置里填写）';
+      option.value = FISHAUDIO_DEFAULT_OPTION;
+      option.textContent = '当前默认音色（由 FishAudio 决定）';
       select.appendChild(option);
     }
     // 本地音色库仍可作为上传参考音频来源
     state.voices.filter(voice => voice.enabled !== false).forEach(voice => {
       const option = document.createElement('option');
-      option.value = voice.name;
+      option.value = voice.id;
       option.textContent = `参考音频：${voice.name}`;
       select.appendChild(option);
     });
@@ -1029,9 +1042,10 @@ async function setEmotionDefault(emotion, voiceId) {
 
 async function preview() {
   const text = $('preview-text').value.trim();
-  const voiceId = $('preview-voice').value;
+  const selectedVoiceId = $('preview-voice').value;
+  const voiceId = selectedVoiceId === FISHAUDIO_DEFAULT_OPTION ? '' : selectedVoiceId;
   if (!text) throw new Error('请输入试听文本');
-  if (!voiceId) throw new Error('请选择音色');
+  if (!selectedVoiceId) throw new Error('请选择音色');
 
   let res;
   try {
@@ -1060,7 +1074,7 @@ async function testConnection() {
   let res;
   try {
     res = await bridge.apiPost('test_connection', {
-      voice_id: $('preview-voice').value,
+      voice_id: $('preview-voice').value === FISHAUDIO_DEFAULT_OPTION ? '' : $('preview-voice').value,
       text: '连接测试，声音工作正常。',
     });
   } catch (error) {

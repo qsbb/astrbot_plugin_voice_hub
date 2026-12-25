@@ -87,7 +87,7 @@ from .series_diagnostics import (
     logger,
 )
 
-__version__ = "0.15.7"
+__version__ = "0.15.8"
 
 
 @register(
@@ -618,6 +618,7 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
                 cleaned,
                 split=split,
                 reference_voice=reference_voice,
+                reference_selector=str(selector or "").strip(),
                 emotion=resolved_emotion,
             )
 
@@ -688,13 +689,15 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
             mode=config.fishaudio_emotion_mode,
         )
 
-    def _fishaudio_readiness(self) -> str:
+    def _fishaudio_readiness(self, *, check_default_reference: bool = True) -> str:
         """返回空串表示可用，否则返回可读原因。"""
         config = self.plugin_config
         if not str(config.fishaudio_api_key or "").strip():
             return "尚未配置 FishAudio API Key"
-        if str(config.fishaudio_reference_id or "").strip() and not is_valid_reference_id(
-            config.fishaudio_reference_id
+        if (
+            check_default_reference
+            and str(config.fishaudio_reference_id or "").strip()
+            and not is_valid_reference_id(config.fishaudio_reference_id)
         ):
             return "FishAudio 参考模型 ID 格式无效（需 32 位十六进制）"
         return ""
@@ -732,6 +735,7 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
         *,
         split: bool = True,
         reference_voice: Any = None,
+        reference_selector: str = "",
         emotion: str | None = None,
     ) -> list[pathlib.Path]:
         """通过 Fish Audio 官方/兼容接口合成语音。
@@ -739,7 +743,14 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
         音色优先级：显式音色（reference_id 音色或上传的参考音频）>
         配置的 fishaudio_reference_id > 角色名回退 > 接口默认音色。
         """
-        readiness_error = self._fishaudio_readiness()
+        selected_source = (
+            reference_voice is not None
+            or is_valid_reference_id(reference_selector)
+            or bool(reference_selector and reference_selector == str(
+                self.plugin_config.fishaudio_character or ""
+            ).strip())
+        )
+        readiness_error = self._fishaudio_readiness(check_default_reference=not selected_source)
         if readiness_error:
             raise RuntimeError(f"FishAudio 后端不可用：{readiness_error}")
 
@@ -748,20 +759,45 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
         # reference_id；否则当作本地参考音频做内联克隆（references 字段）。
         reference_audio: tuple[bytes, str] | None = None
         override_reference_id = ""
+        # A remote model ID is a service-level selector, not a local profile.
+        # Preserve local profile precedence for a deliberately selected sample.
+        if reference_voice is None and is_valid_reference_id(reference_selector):
+            override_reference_id = reference_selector
+        elif (
+            reference_voice is None
+            and reference_selector
+            and reference_selector == str(self.plugin_config.fishaudio_character or "").strip()
+        ):
+            # The Page offers the configured character separately from the
+            # configured reference ID; a preview must actually exercise that
+            # source, not silently synthesize the other one.
+            if not client._is_official_api(client.api_base):
+                raise RuntimeError("自建 FishAudio 接口不支持按角色名查找音色")
+            original_reference_id = client.reference_id
+            try:
+                client.reference_id = ""
+                override_reference_id = await client._resolve_reference_id(client._headers())
+            finally:
+                client.reference_id = original_reference_id
+            if not override_reference_id:
+                raise RuntimeError("未找到配置角色对应的 FishAudio 参考模型")
         if reference_voice is not None:
             voice_id = str(getattr(reference_voice, "id", "") or "").strip()
             voice_name = str(getattr(reference_voice, "name", "") or "").strip()
             transcript = str(getattr(reference_voice, "description", "") or "").strip()
-            selector = voice_name or voice_id
-            if is_valid_reference_id(selector):
-                override_reference_id = selector
+            audio_path = str(getattr(reference_voice, "audio_path", "") or "").strip()
+            if audio_path:
+                audio_bytes = await asyncio.to_thread(
+                    pathlib.Path(audio_path).read_bytes
+                )
+                if not audio_bytes:
+                    raise RuntimeError("所选 FishAudio 参考音频为空")
+                reference_audio = (audio_bytes, transcript or voice_name)
+            elif is_valid_reference_id(voice_name or voice_id):
+                # Backward compatibility for an old reference-ID profile.
+                override_reference_id = voice_name or voice_id
             else:
-                audio_path = str(getattr(reference_voice, "audio_path", "") or "").strip()
-                if audio_path:
-                    audio_bytes = await asyncio.to_thread(
-                        pathlib.Path(audio_path).read_bytes
-                    )
-                    reference_audio = (audio_bytes, transcript or voice_name)
+                raise RuntimeError("所选 FishAudio 参考音频不可用")
 
         segments = (
             self._split_for_tts(text, force_structure=True)
@@ -2133,13 +2169,37 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
         if not use_style_director:
             return TTSContextResult(context=base_context, speech_text=text)
 
+        style_provider_id = self.plugin_config.ai_style_director_provider_id.strip()
+        style_model = ""
+        if not style_provider_id:
+            # 风格导演是低延迟轻量文本处理，走核的 fast 职责；
+            # 本地显式配置的 provider 不使用核 model（避免本地配 A、核的 model 覆盖过来）。
+            style_route = await self._resolve_core_model_route("fast")
+            style_provider_id = str(style_route.get("provider_id") or "").strip()
+            style_model = str(style_route.get("model") or "").strip()
+        config = self.plugin_config
+        # The planner sees clipped text and caps its output. Preserve all original
+        # speech when a long input does not fit the planner's optimization budget.
+        optimize_text = bool(config.ai_style_director_optimize_text) and len(text) <= config.max_text_chars
         cache_key = build_style_director_cache_key(
             voice_id=voice.id,
             emotion=emotion,
             text=text,
-            optimize_text=self.plugin_config.ai_style_director_optimize_text,
+            optimize_text=optimize_text,
+            voice_name=voice.name,
+            voice_description=voice.description,
+            voice_style_context=voice.style_context,
+            existing_context=command_context or base_context,
+            mode=config.ai_style_director_mode,
+            max_chars=config.ai_style_director_max_chars,
+            max_speech_chars=config.max_text_chars,
+            template=config.ai_style_director_prompt,
+            provider_id=style_provider_id,
+            model=style_model,
         )
-        cached = self._style_director_cache.get(cache_key)
+        cached = self._style_director_cache.pop(cache_key, None) if style_provider_id else None
+        if cached:
+            self._style_director_cache[cache_key] = cached
         if cached:
             result = TTSContextResult(
                 context=self._merge_directed_context(
@@ -2161,14 +2221,6 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
 
         directive = ""
         speech_text = text
-        style_provider_id = self.plugin_config.ai_style_director_provider_id.strip()
-        style_model = ""
-        if not style_provider_id:
-            # 风格导演是低延迟轻量文本处理，走核的 fast 职责；
-            # 本地显式配置的 provider 不使用核 model（避免本地配 A、核的 model 覆盖过来）。
-            style_route = await self._resolve_core_model_route("fast")
-            style_provider_id = str(style_route.get("provider_id") or "").strip()
-            style_model = str(style_route.get("model") or "").strip()
         try:
             plan = await generate_style_plan(
                 self.context,
@@ -2180,7 +2232,7 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
                     voice_style_context=voice.style_context,
                     existing_context=command_context or base_context,
                     max_chars=self.plugin_config.ai_style_director_max_chars,
-                    optimize_speech_text=self.plugin_config.ai_style_director_optimize_text,
+                    optimize_speech_text=optimize_text,
                     max_speech_chars=self.plugin_config.max_text_chars,
                 ),
                 template=self.plugin_config.ai_style_director_prompt,
@@ -2188,7 +2240,7 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
                 model=style_model,
             )
             directive = plan.style_context
-            speech_text = plan.speech_text or text
+            speech_text = (plan.speech_text or text) if optimize_text else text
         except Exception as exc:
             error_type, error_message = self._style_director_error_summary(exc)
             fallback_enabled = self.plugin_config.ai_style_director_fallback_to_emotion
@@ -2212,7 +2264,10 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
                 speech_text=speech_text,
                 style_context=directive,
             )
-            self._style_director_cache[cache_key] = result
+            if style_provider_id:
+                self._style_director_cache[cache_key] = result
+                while len(self._style_director_cache) > 256:
+                    del self._style_director_cache[next(iter(self._style_director_cache))]
             self._log_style_director_plan(
                 voice=voice,
                 emotion=emotion,

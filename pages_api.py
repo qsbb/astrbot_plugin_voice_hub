@@ -93,10 +93,19 @@ class PagesAPIMixin:
             )
 
         backend = str(getattr(self.plugin_config, "tts_backend", "mimo") or "mimo")
-        if not isinstance(voice_selector, str) or not voice_selector.strip():
+        if not isinstance(voice_selector, str) or (
+            not voice_selector.strip() and backend != "fishaudio"
+        ):
             raise VoicePreviewError("INVALID_VOICE", "请选择音色")
         voice = self.voice_store.find_voice(voice_selector.strip())
-        if voice is None and backend != "fishaudio":
+        if voice is None and (
+            backend != "fishaudio"
+            or (
+                voice_selector.strip()
+                and not is_valid_reference_id(voice_selector)
+                and voice_selector.strip() != str(getattr(self.plugin_config, "fishaudio_character", "") or "").strip()
+            )
+        ):
             # fishaudio 后端的音色可以是 FishAudio 参考模型 ID（32 位十六进制，
             # 不必在本地音色库）；其他后端必须命中本地音色。
             raise VoicePreviewError("VOICE_NOT_AVAILABLE", "所选音色不可用")

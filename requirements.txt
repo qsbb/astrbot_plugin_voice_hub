@@ -1,2 +1,3 @@
 openai>=1.97
 aiohttp>=3.9
+ormsgpack>=1.5

@@ -565,7 +565,8 @@ class FishAudioPreviewUITests:
 
     def test_preview_guard_allows_configured_reference_id(self):
         js = (PAGES_DIR / "app.js").read_text(encoding="utf-8")
-        assert "需要先在 FishAudio 设置里填写参考模型 ID 或角色名。" in js
+        assert "请先保存 FishAudio API Key。" in js
+        assert "FISHAUDIO_DEFAULT_OPTION" in js
         assert "fishaudio_reference_id" in js
 
     def test_core_panel_test_connection_supports_fishaudio(self):

@@ -2371,6 +2371,45 @@ class ConfigPersistenceTests(unittest.TestCase):
             self.assertRegex(log_text, r"speech_text=<\d+ chars>")
             self.assertNotIn(result.speech_text, log_text)
 
+    def test_director_cache_never_reuses_other_suffix_context_or_route(self):
+        from unittest.mock import patch
+        from astrbot_plugin_voice_hub.core.style_director import StyleDirectorPlan
+        with tempfile.TemporaryDirectory() as tmp:
+            _StarTools.data_dir = tmp
+            ctx = _Context()
+            plugin = self.module.MimoTTSClonePlugin(ctx, {
+                "ai_style_director_enabled": True,
+                "ai_style_director_provider_id": "provider-a",
+                "max_text_chars": 500,
+            })
+            voice = plugin.voice_store.add_voice("voice", Path(tmp)/"voice.wav", "", "test", True)
+            calls = []
+            async def plan(_ctx, data, **kwargs):
+                calls.append((data, kwargs))
+                return StyleDirectorPlan(style_context="style-"+data.existing_context, speech_text=data.text+"!")
+            async def run():
+                prefix = "甲"*130
+                first = await plugin._build_tts_context(voice, "neutral", "one", text=prefix+"乙")
+                second = await plugin._build_tts_context(voice, "neutral", "one", text=prefix+"丙")
+                third = await plugin._build_tts_context(voice, "neutral", "two", text=prefix+"丙")
+                duplicate = await plugin._build_tts_context(voice, "neutral", "two", text=prefix+"丙")
+                plugin.plugin_config.ai_style_director_provider_id = "provider-b"
+                fourth = await plugin._build_tts_context(voice, "neutral", "two", text=prefix+"丙")
+                self.assertNotEqual(first.speech_text, second.speech_text)
+                self.assertNotEqual(second.style_context, third.style_context)
+                self.assertTrue(duplicate.cached)
+                self.assertFalse(fourth.cached)
+                self.assertEqual(len(calls), 4)
+                plugin.plugin_config.ai_style_director_optimize_text = False
+                preserved = await plugin._build_tts_context(voice, "neutral", "", text="保留原文")
+                self.assertEqual(preserved.speech_text, "保留原文")
+                plugin.plugin_config.ai_style_director_optimize_text = True
+                lengthy = "长"*501
+                preserved = await plugin._build_tts_context(voice, "neutral", "", text=lengthy)
+                self.assertEqual(preserved.speech_text, lengthy)
+            with patch.object(self.module, "generate_style_plan", side_effect=plan):
+                asyncio.run(run())
+
     def test_ai_style_director_can_fail_hard_when_fallback_disabled(self):
         with tempfile.TemporaryDirectory() as tmp:
             _StarTools.data_dir = tmp
